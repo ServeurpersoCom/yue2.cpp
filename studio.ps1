@@ -268,7 +268,14 @@ if ($NoBrowser -or $env:YUE2_NO_BROWSER -eq '1') {
     Write-Status '--' 'Browser' 'skipped (-NoBrowser)' ('status in {0:N2} s' -f $clock.Elapsed.TotalSeconds)
 } else {
     Write-Status 'OK' 'Browser' "opening $url" ('status in {0:N2} s' -f $clock.Elapsed.TotalSeconds)
-    Start-Process $url
+    $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+    $studioProfile = Join-Path $env:LOCALAPPDATA 'YuE2Studio\BrowserProfile'
+    if (Test-Path -LiteralPath $chrome) {
+        Start-Process -FilePath $chrome -ArgumentList @("--user-data-dir=`"$studioProfile`"", '--no-first-run', '--no-default-browser-check', '--disable-extensions', "--app=$url")
+    } else {
+        Write-Warning 'Chrome was not found; opening Studio in the default browser.'
+        Start-Process $url
+    }
 }
 Write-Host ""
 exit 0

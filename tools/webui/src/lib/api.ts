@@ -77,14 +77,16 @@ export async function jobResultTranscribe(id: string): Promise<{ abc: string }> 
 }
 
 // GET /job?id=X: poll job status
+import { showScoreReview, dismissScoreReview } from './score-review.js';
 export class JobTerminalError extends Error {}
 export async function jobStatus(id: string): Promise<string> {
 	const res = await fetch(`job?id=${encodeURIComponent(id)}`, {
 		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
 	});
-	if (res.status === 404) throw new JobTerminalError('Job no longer exists on the server');
+	if (res.status === 404) { dismissScoreReview(id); throw new JobTerminalError('Job no longer exists on the server'); }
 	if (!res.ok) throw new Error(`${res.status} Job status unavailable`);
 	const data = await res.json();
+	if (typeof data.review === 'string') showScoreReview(id, data.review_id, data.review); else dismissScoreReview(id);
 	if (data.status === 'failed') {
         const result=await fetch(`job?id=${encodeURIComponent(id)}&result=1`,{signal:AbortSignal.timeout(FETCH_TIMEOUT_MS)});
         const detail=await result.json().catch(()=>({error:'Processing failed. Check Studio activity.'}));

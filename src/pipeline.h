@@ -21,6 +21,7 @@
 #include "nar.h"
 #include "request.h"
 #include "score-check.h"
+#include "lyric-arrangement.h"
 #include "song-ending.h"
 #include "timer.h"
 #include "torch-cpu-rng.h"
@@ -230,7 +231,8 @@ static bool pipeline_generate(Yue2Pipeline *          p,
                               const Yue2Request &     r,
                               std::vector<Yue2Song> * songs,
                               bool (*cancelled)(void *) = nullptr,
-                              void * cancel_data        = nullptr) {
+                              void * cancel_data        = nullptr,
+                              std::function<int(const std::string &)> review = {}) {
     Timer   total_timer;
     Yue2Cot cot;
     if (!yue2_cot_parse(r.cot, &cot)) {
@@ -267,6 +269,8 @@ static bool pipeline_generate(Yue2Pipeline *          p,
     std::vector<std::string>      score_warnings(B);
     bool                          has_score = cot != YUE2_COT_OFF;
     bool                          planned   = has_score && r.abc.empty();
+    const bool auto_song = r.follow_lyrics && planned && !replay && score_lyric_shape(r.lyrics).vocal;
+    float arranged_seconds = 0;
 
     // The AR half holds the GPU for the plan and the semantic stage, then
     // steps aside for the synthesis
@@ -282,6 +286,22 @@ static bool pipeline_generate(Yue2Pipeline *          p,
     if (has_score && !r.abc.empty()) {
         abc_ids.assign(B, encode(r.abc));
         scores.assign(B, r.abc);
+    } else if (auto_song) {
+        // Reserve a musical ending rather than letting an oversized score consume the performance context.
+        const float target = r.duration; // zero: arrange the lyric phrases, not a runtime
+        for(int i=0;i<B;i++) {
+            float span=target;
+            for(int pass=0;pass<5;pass++) {
+                scores[i]=lyric_arrangement(r.lyrics,r.style,(unsigned)(r.lm_seed+i),span,&arranged_seconds);
+                abc_ids[i]=encode(scores[i]);
+                int prefix=(int)yue2_build_prompt_ids(encode,cot,r.style,r.lyrics,&abc_ids[i]).size();
+                int frames=std::min(r.semantic_sampling.max_tokens,p->kv.cfg.max_seq_len-prefix-1);
+                float safe=frames/25.f-18.f;
+                if(safe>=arranged_seconds || (span>0 && span<=12.f))break;
+                span=std::max(12.f,safe-3.f);
+            }
+        }
+        fprintf(stderr,"[Arrangement] Lyrics in order, final cadence, planned %.1f s\n",arranged_seconds);
     } else if (has_score) {
         if(p->progress) p->progress("Composing score",0,0);
         std::vector<int>            open = yue2_build_prompt_ids(encode, cot, r.style, r.lyrics, nullptr);
@@ -308,13 +328,33 @@ static bool pipeline_generate(Yue2Pipeline *          p,
         for (int i = 0; i < B; i++) {
             ScoreReport report = score_inspect(scores[i]);
             std::string why;
-            bool        ok   = score_acceptable(report, shape, truncated[i], &why);
+            auto acceptable = [&](const ScoreReport &candidate, bool cut) {
+                if (!score_acceptable(candidate, shape, cut, &why)) return false;
+                if (r.follow_lyrics && shape.vocal && !candidate.has_vocal_voice) { why="the score has no vocal part"; return false; }
+                if (r.follow_lyrics && candidate.chorus_vocal_sections < shape.choruses) { why=std::to_string(candidate.chorus_vocal_sections)+" voiced chorus sections for "+std::to_string(shape.choruses)+" lyric choruses"; return false; }
+                if (r.follow_lyrics && shape.vocal && shape.verses > 0) {
+                    int voiced = 0;
+                    for (const auto &sec : candidate.sections) if (sec.name.rfind("verse", 0)==0 && sec.vocal_bars) ++voiced;
+                    if (voiced < shape.verses) { why = std::to_string(voiced) + " voiced verse sections for " + std::to_string(shape.verses) + " lyric verses"; return false; }
+                }
+                return true;
+            };
+            bool ok = acceptable(report, truncated[i]);
             int         best = score_quality(report, truncated[i]);
             fprintf(stderr, "[Score] Song %d: %d sung bars, %d/%d sung choruses, %d lyric lines, %d lyric choruses: %s\n",
                     i, report.vocal_bars, report.chorus_vocal_sections, report.chorus_sections, shape.lines,
                     shape.choruses, ok ? "accepted" : why.c_str());
             int attempt = 0;
-            for (attempt = 1; !ok && attempt <= r.score_retries; attempt++) {
+            int budget = r.score_retries;
+            for (attempt = 1; !ok; attempt++) {
+                if (attempt > budget) {
+                    acceptable(score_inspect(scores[i]), truncated[i]);
+                    if (!r.follow_lyrics || !shape.vocal || !review) break;
+                    int choice = review(why);
+                    if (choice < 0) return false;
+                    if (choice == 0) break;
+                    budget += std::max(1, r.score_retries);
+                }
                 if (cancelled && cancelled(cancel_data)) return false;
                 Yue2Sampling retry_sampling = score_sampling;
                 // A slightly stronger penalty discourages the one-bar rest loop.
@@ -328,7 +368,7 @@ static bool pipeline_generate(Yue2Pipeline *          p,
                 }
                 const std::string text = bpe_decode(tok, retry[0].tokens);
                 report = score_inspect(text);
-                ok = score_acceptable(report, shape, retry[0].truncated, &why);
+                ok = acceptable(report, retry[0].truncated);
                 const int quality = score_quality(report, retry[0].truncated);
                 fprintf(stderr, "[Score] Song %d retry %d/%d: %d sung bars, %d sung choruses: %s\n", i, attempt,
                         r.score_retries, report.vocal_bars, report.chorus_vocal_sections, ok ? "accepted" : why.c_str());
@@ -396,13 +436,14 @@ static bool pipeline_generate(Yue2Pipeline *          p,
         // Auto duration keeps the natural end token, under a lyric-fit
         // ceiling of 1.2x the lyric estimate plus 15 s instead of ten minutes.
         float ceiling = r.duration;
-        if (r.duration <= 0.0f) {
+        if (r.duration <= 0.0f && !auto_song) {
             const float estimate = r.duration_estimate > 0.0f ? r.duration_estimate : score_estimate_seconds(r.lyrics);
             if (estimate > 0.0f) {
                 ceiling = song_auto_ceiling(estimate);
                 fprintf(stderr, "[Pipeline] Auto duration: lyric estimate %.0f s, ceiling %.0f s\n", estimate, ceiling);
             }
         }
+        if(auto_song && r.duration<=0) semantic.min_tokens=0; // let the model release at its natural EOS
         performance_limit = song_limit_reason(ceiling, semantic.max_tokens, p->kv.cfg.max_seq_len, longest);
         if (r.duration <= 0.0f && ceiling > 0.0f) {
             const std::string manual = "the selected duration limit";
@@ -415,6 +456,15 @@ static bool pipeline_generate(Yue2Pipeline *          p,
         if (semantic.max_tokens < 1) {
             fprintf(stderr, "[Pipeline] FATAL: no context remains for the performance\n");
             return false;
+        }
+        const int capacity_seconds = semantic.max_tokens / YUE2_FRAME_RATE;
+        const float desired = r.duration > 0 ? r.duration : r.duration_estimate;
+        if (!auto_song && r.follow_lyrics && review && desired > 0 && semantic.max_tokens + 1 < desired * YUE2_FRAME_RATE) {
+            const std::string reason = "Audio budget: at most " + std::to_string(capacity_seconds) + " s (" +
+                std::to_string(semantic.max_tokens) + " performance tokens). Prompt and score use " + std::to_string(longest) +
+                " of " + std::to_string(p->kv.cfg.max_seq_len) + " context tokens. Requested/estimated length: " +
+                std::to_string((int)desired) + " s; the limiting factor is " + performance_limit + ".";
+            if (review(reason) != 0) return false;
         }
         semantic.min_tokens = std::min(semantic.min_tokens, semantic.max_tokens - 1);
         fprintf(stderr, "[Pipeline] %s: natural end token enabled; ceiling %d frames (%.1f s)\n",

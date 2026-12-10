@@ -35,6 +35,7 @@ struct Yue2Request {
 
     // pre-render score check: redraws of a score without its vocal melody or
     // chorus, 0 to 3, and whether later choruses reuse the first chorus melody
+    bool follow_lyrics;
     int  score_retries;  // 2
     bool chorus_lock;    // true
 

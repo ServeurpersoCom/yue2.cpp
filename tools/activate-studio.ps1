@@ -17,7 +17,7 @@ $backup = Join-Path $studioRoot ('build\backup-before-producer-' + (Get-Date -Fo
 New-Item -ItemType Directory -Path $backup | Out-Null
 foreach ($file in $files) { Copy-Item -LiteralPath (Join-Path $target $file) -Destination (Join-Path $backup $file) }
 $env:PATH = "$studioRoot\.venv-vocal\Scripts;$target;$studioRoot\build\Release;$env:PATH"
-$serverArguments = @('--host','127.0.0.1','--port','8087','--model','models\YuE2-3B-Q8_0.gguf','--vae','models\YuE2-Vae-F32.gguf','--transcriber','models\SheetSage2-Q8_0.gguf')
+$serverArguments = @('--host','127.0.0.1','--port','8087','--model','models\YuE2-RS-FTW-4.6B-Q6_K.gguf','--max-seq','12288','--vae','models\YuE2-Vae-F32.gguf','--transcriber','models\SheetSage2-Q8_0.gguf')
 $nextServer = $null
 try {
     if ($currentServer) { $currentServer.Kill(); if (-not $currentServer.WaitForExit(10000)) { throw 'Server did not stop within 10 seconds.' } }

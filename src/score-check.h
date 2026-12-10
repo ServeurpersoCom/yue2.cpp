@@ -68,6 +68,7 @@ static bool score_label_is_chorus(const std::string & label) {
 }
 
 struct LyricShape {
+    int                      verses   = 0;
     int                      lines    = 0;     // performed lines, labels excluded
     float                    words    = 0.0f;  // latin words, CJK characters weighted as 0.6 word
     int                      choruses = 0;     // chorus sections that carry words
@@ -109,7 +110,7 @@ static float score_line_words(const std::string & line) {
 
 static LyricShape score_lyric_shape(const std::string & lyrics) {
     LyricShape  shape;
-    bool        in_chorus = false;
+    bool        in_chorus = false, first_verse_line = false;
     std::string body;
     auto close = [&]() {
         if (in_chorus && !score_trim(body).empty()) {
@@ -123,10 +124,12 @@ static LyricShape score_lyric_shape(const std::string & lyrics) {
         if (score_label_line(line, &label)) {
             close();
             in_chorus = score_label_is_chorus(label);
+            first_verse_line = score_lower(label).rfind("verse", 0) == 0;
             continue;
         }
         const std::string text = score_trim(line);
         if (text.empty()) continue;
+        if (first_verse_line) { shape.verses++; first_verse_line = false; }
         shape.lines++;
         shape.words += score_line_words(text);
         if (in_chorus) body += text + "\n";

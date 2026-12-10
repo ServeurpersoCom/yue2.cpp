@@ -58,6 +58,7 @@
                 const stagePercent=job.total>0?Math.min(100,100*job.done/job.total):null;
                 activity.detail=`Job ${job.id.slice(0,8)} | ${jobs.length-1} waiting | ${estimate ? clock(estimate.elapsed)+' elapsed (approx.)' : job.elapsed+'s in stage'}`;
                 if(stagePercent!==null)activity.detail+=` | Stage ${Math.floor(stagePercent)}% (${job.done}/${job.total} ${job.stage.startsWith('Composing')?'token budget':'steps'})`;
+                if(job.stage==='Composing performance' && job.total>0)activity.detail+=` | Audio ceiling ${clock(Math.floor(job.total/25))}; may end earlier`;
                 persistEta();
             }
             else if(!activity.running || (hadServerJob && !['Creating artwork','Rendering MP4'].includes(activity.stage))){

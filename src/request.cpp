@@ -23,6 +23,7 @@ void request_init(Yue2Request * r) {
 
     r->duration         = 360.0f;
     r->duration_estimate = 0.0f;
+    r->follow_lyrics    = false;
     r->score_retries    = 2;
     r->chorus_lock      = true;
     r->lm_seed          = -1;
@@ -143,6 +144,7 @@ static void request_parse_obj(yyjson_val * obj, Yue2Request * r) {
     if ((v = yyjson_obj_get(obj, "duration_estimate")) && yyjson_is_num(v)) {
         r->duration_estimate = (float) yyjson_get_num(v);
     }
+    if ((v = yyjson_obj_get(obj, "follow_lyrics")) && yyjson_is_bool(v)) r->follow_lyrics = yyjson_get_bool(v);
     if ((v = yyjson_obj_get(obj, "score_retries")) && yyjson_is_int(v)) {
         r->score_retries = yyjson_get_int(v);
     }
@@ -252,6 +254,7 @@ std::string request_to_json(const Yue2Request * r, bool sparse) {
     if (!sparse || r->duration_estimate != d.duration_estimate) {
         yyjson_mut_obj_add_real(doc, root, "duration_estimate", r->duration_estimate);
     }
+    if (!sparse || r->follow_lyrics) yyjson_mut_obj_add_bool(doc, root, "follow_lyrics", r->follow_lyrics);
     if (!sparse || r->score_retries != d.score_retries) {
         yyjson_mut_obj_add_int(doc, root, "score_retries", r->score_retries);
     }

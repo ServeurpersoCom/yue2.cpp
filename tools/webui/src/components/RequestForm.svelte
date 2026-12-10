@@ -43,7 +43,7 @@
 	import { modelRequest } from '../lib/prompt-clean.ts';
 	import { lyricFit, clock } from '../lib/lyric-fit.ts';
 	import { quality, qualityFirstRun, withQuality } from '../lib/quality.svelte.ts';
-	import { structureWarnings } from '../lib/song-structure.ts';
+	import { lyricSections, structureWarnings } from '../lib/song-structure.ts';
 	import LyricSectionMap from './LyricSectionMap.svelte';
 	import LyricFitMeter from './LyricFitMeter.svelte';
 	import QualityControls from './QualityControls.svelte';
@@ -60,6 +60,10 @@
 	let takeProgress = $state('');
 	let fileInput: HTMLInputElement;
 	let lyricsFileInput: HTMLInputElement;
+	let followLyrics = $state(localStorage.getItem('yue2-follow-lyrics') !== 'off');
+	let lockLength = $state(false);
+	const verseCount = $derived(lyricSections(app.request.lyrics || '').filter(s=>/^verse/i.test(s.label) && s.body).length);
+	function fitEditedLyrics(text:string) {app.request.lyrics=text; if(followLyrics && !lockLength && text.trim()) app.request.duration=0;} 
 	let saveFormatOpen = $state(false);
 	let presetName = $state('');
 	let namedPresetOpen = $state(false);
@@ -381,7 +385,7 @@
 			return;
 		}
 		try {
-			app.request.lyrics = (await file.text()).replace(/^\uFEFF/, '');
+			fitEditedLyrics((await file.text()).replace(/^\uFEFF/, ''));
 			toast(`Loaded lyrics from ${file.name}`);
 		} catch {
 			toast(`Could not read ${file.name}`);
@@ -476,7 +480,9 @@
 	function modelBase(planning: boolean, producer: ReturnType<typeof cleanProducer>): Yue2Request {
 		const request = buildRequest();
 		const rawStyle = musicMix.length ? request.style : musicPromptStrength === 0 ? '' : app.request.style;
-		return withQuality(modelRequest(request, { mode: quality.promptMode, planning, producer, rawStyle }));
+		const out = withQuality(modelRequest(request, { mode: quality.promptMode, planning, producer, rawStyle }));
+		out.follow_lyrics = followLyrics && !!out.lyrics?.trim() && !(producer.enabled && producer.presence===0);
+		return out;
 	}
 
 	// Example: pick a random official demo prompt, fill the form and name
@@ -739,9 +745,14 @@
 			<textarea
 				rows="7"
 				placeholder={'[Verse]\nWrite your lyrics here...'}
-				bind:value={app.request.lyrics}
+				value={app.request.lyrics || ''} oninput={(event)=>fitEditedLyrics(event.currentTarget.value)}
 			></textarea>
 		</label>
+		<label><input type="checkbox" checked={followLyrics} onchange={e=>{followLyrics=e.currentTarget.checked;localStorage.setItem('yue2-follow-lyrics',followLyrics?'on':'off');if(followLyrics)fitEditedLyrics(app.request.lyrics||'');}} /> Follow Lyrics</label>
+		{#if followLyrics && fit.lines}
+			<small>{verseCount} verses · {fit.choruses} choruses · {fit.lines} lyric lines. {lockLength ? 'Manual length locked.' : 'Edits fit duration automatically.'} New compositions arrange the sections automatically with a final cadence. Auto follows the lyric phrases and lets the model end naturally; context and engine safety limits still apply.</small>
+			{#if app.producer.enabled && app.producer.presence===0}<p>Lyrics entered, but vocals are off. <button type="button" onclick={()=>app.producer.presence=75}>Enable vocals</button></p>{/if}
+		{/if}
 		<LyricSectionMap lyrics={app.request.lyrics || ''} />
 		<div class="assistant-setting">
             <label><input type="checkbox" role="switch" aria-label="Lyric assistant" checked={lyricAssistantEnabled} disabled={lyricBusy} onchange={(event) => setLyricAssistant(event.currentTarget.checked)} /> Lyric assistant: {lyricAssistantEnabled ? 'On' : 'Off'}</label>
@@ -760,7 +771,7 @@
 			{#if lyricBusy}<button type="button" onclick={() => lyricController?.abort()}>Cancel lyric request</button>{/if}
 			{#if lyricDraft}
 				<label>Review generated lyrics<textarea rows="8" bind:value={lyricDraft}></textarea></label>
-				<button type="button" onclick={() => { app.request.lyrics = lyricDraft; lyricDraft = ''; }}>Use these lyrics</button>
+				<button type="button" onclick={() => { fitEditedLyrics(lyricDraft); lyricDraft = ''; }}>Use these lyrics</button>
 				<button type="button" onclick={() => { lyricDraft = ''; }}>Discard draft</button>
 			{/if}
 			<textarea rows="2" placeholder="What should the song be about? Add story, emotion, characters or a central idea…" bind:value={lyricTopic}></textarea>
@@ -789,8 +800,8 @@
 			<div class="song-length-head">
 				<span id="song-length-label" class="field-name">Song length</span>
 				<div class="length-mode" role="radiogroup" aria-label="Song length mode">
-					<button type="button" role="radio" aria-checked={durationAuto} class:selected={durationAuto} onclick={() => { app.request.duration = 0; }}>Auto · fit lyrics</button>
-					<button type="button" role="radio" aria-checked={!durationAuto} class:selected={!durationAuto} onclick={() => { if (durationAuto) app.request.duration = fit.estimate ? Math.min(600, fit.ceiling) : undefined; }}>Set length</button>
+					<button type="button" role="radio" aria-checked={durationAuto} class:selected={durationAuto} onclick={() => { lockLength=false; app.request.duration = 0; }}>Auto · fit lyrics</button>
+					<button type="button" role="radio" aria-checked={!durationAuto} class:selected={!durationAuto} onclick={() => { lockLength=true; if (durationAuto) app.request.duration = fit.estimate ? Math.min(600, fit.ceiling) : undefined; }}>Set length</button>
 				</div>
 				{#if !durationAuto}
 					<label class="length-input">Seconds<input type="number" min="1" max="600" step="1" placeholder={`${d?.duration ?? 360} (default)`} value={app.request.duration ?? ''}
@@ -798,7 +809,7 @@
 						title="Upper limit in seconds. The song can finish earlier." /></label>
 				{/if}
 			</div>
-			<LyricFitMeter {fit} auto={durationAuto} duration={app.request.duration ?? d?.duration ?? 360} />
+			<LyricFitMeter fit={followLyrics && freshComposition && durationAuto && fit.lines ? {...fit, summary: `${fit.words} words · natural ending`, advice: 'No target runtime. The final length depends on phrasing, tempo and available model context.'} : fit} auto={durationAuto} duration={app.request.duration ?? d?.duration ?? 360} />
 		</div>
 		<label class="composition-choice"><input type="checkbox" bind:checked={freshComposition} disabled={!!app.remix} aria-label="New composition each time" /><span><strong>New composition each time</strong><small>{app.remix ? 'Remix keeps the source composition and seeds.' : freshComposition ? 'A fresh musical idea from your selected styles for every track.' : 'Uses the loaded score, audio codes and seed settings.'}</small></span></label>
 		<details class="score-editor"><summary>Composition score <span>{freshComposition ? "New score each time" : app.request.abc ? "Loaded score enabled" : "Let YuE2 compose"}</span></summary>

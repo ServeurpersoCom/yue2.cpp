@@ -35,6 +35,7 @@ export interface Yue2Request {
 	duration_estimate?: number;
 	// score re-draws when the score has no sung melody or misses choruses
 	score_retries?: number;
+	follow_lyrics?: boolean;
 	// copy the first chorus melody into later choruses (server default on)
 	chorus_lock?: boolean;
 	// vocal clarity chain: off, mix (EQ, de-ess, compression) or stems

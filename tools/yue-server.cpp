@@ -181,6 +181,8 @@ struct Job {
     std::atomic<bool> started{false};
     std::string kind = "generation";
     std::mutex progress_mutex;
+    std::string review_reason;
+    int review_id = 0, review_choice = -2; // guarded by progress_mutex
     std::string stage = "Queued";
     int stage_done=0, stage_total=0;
     std::chrono::steady_clock::time_point stage_start=std::chrono::steady_clock::now();
@@ -584,7 +586,7 @@ static void handle_props(const httplib::Request &, httplib::Response & res) {
     yyjson_mut_obj_add_strncpy(doc, root, "vae", g_vae_path.c_str(), g_vae_path.size());
     yyjson_mut_obj_add_int(doc, root, "sample_rate", YUE2_SAMPLE_RATE);
     yyjson_mut_obj_add_int(doc, root, "frame_rate", YUE2_FRAME_RATE);
-    yyjson_mut_obj_add_int(doc, root, "context", YUE2_CONTEXT);
+    yyjson_mut_obj_add_int(doc, root, "context", g_pipeline.kv.cfg.max_seq_len);
 
     // The defaults are the request schema itself, serialized by the request
     // writer and grafted here: one source of truth, one float formatting
@@ -712,7 +714,17 @@ static void run_job(std::shared_ptr<Job> job, Yue2Request request) {
     std::vector<Yue2Song> songs;
     release_ollama_models();
     g_pipeline.progress=[job](const char *stage,int done,int total) { std::lock_guard<std::mutex> lock(job->progress_mutex); if(job->stage!=stage)job->stage_start=std::chrono::steady_clock::now();job->stage=stage;job->stage_done=done;job->stage_total=total; };
-    bool ok = pipeline_generate(&g_pipeline, request, &songs, server_cancel_job, (void *) &job->cancel);
+    auto review = [job](const std::string &reason) {
+        { std::lock_guard<std::mutex> lock(job->progress_mutex); job->review_reason=reason; ++job->review_id; job->review_choice=-2; job->stage=reason.rfind("Audio budget:",0)==0?"Awaiting duration review":"Awaiting vocal score review"; }
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::minutes(5);
+        for (;;) {
+            { std::lock_guard<std::mutex> lock(job->progress_mutex);
+              if (job->cancel.load() || std::chrono::steady_clock::now()>=deadline) { job->cancel.store(true); job->review_reason.clear(); return -1; }
+              if (job->review_choice!=-2) { job->review_reason.clear(); return job->review_choice; } }
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+    };
+    bool ok = pipeline_generate(&g_pipeline, request, &songs, server_cancel_job, (void *) &job->cancel, review);
     g_pipeline.progress={};
     { std::lock_guard<std::mutex> lock(job->progress_mutex);job->stage="Encoding and mastering";job->stage_done=job->stage_total=0;job->stage_start=std::chrono::steady_clock::now(); }
 
@@ -1189,6 +1201,11 @@ int main(int argc, char ** argv) {
         }
         JobStatus status = job->status.load();
         if (!req.has_param("result")) {
+            { std::lock_guard<std::mutex> lock(job->progress_mutex);
+              if (!job->review_reason.empty() && job->review_choice==-2) {
+                auto body=json_string("review",job->review_reason); body.pop_back();
+                res.set_content(body+",\"status\":\"running\",\"review_id\":"+std::to_string(job->review_id)+"}","application/json"); return;
+              } }
             res.set_content(std::string("{\"status\":\"") + job_status_str(status) + "\",\"durable\":" + (job->durable.load() ? "true" : "false") + "}", "application/json");
             return;
         }
@@ -1211,6 +1228,12 @@ int main(int argc, char ** argv) {
             res.status = 404;
             res.set_content(json_string("error", "job not found"), "application/json");
             return;
+        }
+        if (req.has_param("review")) {
+            std::lock_guard<std::mutex> lock(job->progress_mutex);
+            const auto choice=req.get_param_value("review");
+            if (job->review_reason.empty() || job->review_choice!=-2 || req.get_param_value("review_id")!=std::to_string(job->review_id) || (choice!="render" && choice!="replan")) {res.status=409;return;}
+            job->review_choice=choice=="replan"?1:0;
         }
         if (req.has_param("cancel")) {
             job->cancel.store(true);
