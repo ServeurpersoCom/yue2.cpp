@@ -83,14 +83,18 @@ export async function jobResultBlob(id: string): Promise<Blob> {
 	return res.blob();
 }
 
-// GET /job?id=X: poll job status
-export async function jobStatus(id: string): Promise<string> {
+// GET /job?id=X: job status, with the reason of a failed job
+export interface JobState {
+	status: string;
+	error?: string;
+}
+
+export async function jobStatus(id: string): Promise<JobState> {
 	const res = await fetch(`job?id=${encodeURIComponent(id)}`, {
 		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
 	});
 	if (!res.ok) throw new Error(`${res.status} Job not found`);
-	const data = await res.json();
-	return data.status;
+	return await res.json();
 }
 
 // poll until done, throws on failure or cancel.
@@ -101,10 +105,10 @@ export async function jobStatus(id: string): Promise<string> {
 export async function pollJob(id: string): Promise<void> {
 	for (;;) {
 		try {
-			const status = await jobStatus(id);
-			if (status === 'done') return;
-			if (status === 'failed') throw new Error('Generation failed');
-			if (status === 'cancelled') throw new Error('Cancelled');
+			const job = await jobStatus(id);
+			if (job.status === 'done') return;
+			if (job.status === 'failed') throw new Error(job.error ?? 'Generation failed');
+			if (job.status === 'cancelled') throw new Error('Cancelled');
 		} catch (e) {
 			if (e instanceof TypeError || e instanceof DOMException) {
 				// network down or timeout: retry next cycle

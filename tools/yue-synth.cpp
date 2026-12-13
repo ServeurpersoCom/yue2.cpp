@@ -164,7 +164,7 @@ int main(int argc, char ** argv) {
     }
 
     std::vector<Yue2Song> songs;
-    if (!pipeline_generate(&pipeline, r, &songs)) {
+    if (!pipeline_generate(&pipeline, r, &songs, nullptr)) {
         pipeline_free(&pipeline);
         store_free(store);
         return 1;

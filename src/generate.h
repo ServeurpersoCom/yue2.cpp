@@ -16,8 +16,10 @@
 #include "sampling.h"
 #include "timer.h"
 
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 struct Yue2Generation {
@@ -52,6 +54,20 @@ static void yue2_prefill(Qwen3LM *                             lm,
     fprintf(stderr, "[AR] %s song %d: %zu tokens prefilled, %.0f ms\n", label, i, prefixes[i].size(), timer.ms());
 }
 
+// A failure of the request itself: printed under its tag, and kept in *error
+// for the caller to give back
+static void yue2_fail(std::string * error, const char * tag, const char * fmt, ...) {
+    char    msg[256];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, args);
+    va_end(args);
+    fprintf(stderr, "%s FATAL: %s\n", tag, msg);
+    if (error) {
+        *error = msg;
+    }
+}
+
 // Guidance of exactly one keeps a single branch, which is the nominal path in
 // melody and full mode. Anything else prefills the unconditional prefixes into
 // KV sets B..2B-1 and decodes both branches in the same batched forward, the
@@ -65,6 +81,7 @@ static bool yue2_generate(Qwen3LM *                             lm,
                           int64_t                               seed,
                           Yue2Phase                             phase,
                           std::vector<Yue2Generation> *         out,
+                          std::string *                         error,
                           bool (*cancelled)(void *) = nullptr,
                           void * cancel_data        = nullptr) {
     const int B       = (int) prefixes.size();
@@ -78,8 +95,7 @@ static bool yue2_generate(Qwen3LM *                             lm,
     for (int i = 0; i < B; i++) {
         size_t longest = guided && negatives[i].size() > prefixes[i].size() ? negatives[i].size() : prefixes[i].size();
         if ((int) longest + s.max_tokens + 1 > context) {
-            fprintf(stderr, "[AR] FATAL: prefix %zu + budget %d + end exceeds context %d\n", longest, s.max_tokens,
-                    context);
+            yue2_fail(error, "[AR]", "prefix %zu + budget %d + end exceeds context %d", longest, s.max_tokens, context);
             return false;
         }
     }

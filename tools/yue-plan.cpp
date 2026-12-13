@@ -160,7 +160,7 @@ int main(int argc, char ** argv) {
     // One plan: the batch counters of the request belong to the song pipeline
     std::vector<Yue2Generation> plans;
     if (!yue2_generate(&lm, &kv, std::vector<std::vector<int>>(1, prefix), {}, 1.0f, r.abc_sampling, r.lm_seed,
-                       YUE2_PHASE_ABC, &plans)) {
+                       YUE2_PHASE_ABC, &plans, nullptr)) {
         qw3lm_kv_free(&kv);
         qw3lm_free(&lm);
         return 1;

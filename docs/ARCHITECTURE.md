@@ -833,7 +833,8 @@ POST /vae                       Submit a VAE job, returns job ID
   latents that are not whole frames within the context
 
 GET  /job?id=N                  Poll job status
-  response: {"status":"running|done|failed|cancelled"}
+  response: {"status":"running|done|failed|cancelled"}, plus "error" when
+            the request made the job fail, e.g. a prompt too long for the context
 
 GET  /job?id=N&result=1         Fetch job result
   multipart/mixed, boundary yue2-batch-boundary: per track, song-major,
