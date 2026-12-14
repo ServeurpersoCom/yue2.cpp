@@ -140,7 +140,10 @@ static void ss2_load_config(SheetSage2 * m, const char * json, std::string * bas
     *base_model              = base && yyjson_is_str(base) ? yyjson_get_str(base) : "";
     yyjson_doc_free(doc);
     if (c.n_dec > SS2_MAX_DEC || sample_rate != MERT_SAMPLE_RATE || base_model->empty()) {
-        fprintf(stderr, "[SheetSage] FATAL: unsupported config\n");
+        fprintf(stderr,
+                "[SheetSage] FATAL: unsupported config: %d decoder layers (at most %d), %d Hz (needs %d), base model "
+                "'%s'\n",
+                c.n_dec, SS2_MAX_DEC, sample_rate, MERT_SAMPLE_RATE, base_model->c_str());
         exit(1);
     }
 }
@@ -1139,7 +1142,8 @@ static bool ss2_transcribe(SheetSage2 *        m,
             if (!overlap_prefix.empty()) {
                 if ((int) overlap_prefix.size() >= c.max_out - 128) {
                     ss2_decoder_free(&dec);
-                    return not_fail(error, "Overlap prefix fills the context");
+                    return not_fail(error, "Overlap prefix of " + std::to_string(overlap_prefix.size()) +
+                                               " tokens fills the context of " + std::to_string(c.max_out));
                 }
                 prefix = overlap_prefix;
             } else {

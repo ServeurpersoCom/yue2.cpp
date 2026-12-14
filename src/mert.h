@@ -118,7 +118,8 @@ static void mert_load_config(MertConfig * c, const char * json) {
     int sample_rate = (int) mert_json_num(root, "sampling_rate");
     yyjson_doc_free(doc);
     if (c->n_layers > MERT_MAX_LAYERS || sample_rate != MERT_SAMPLE_RATE) {
-        fprintf(stderr, "[MERT] FATAL: unsupported config\n");
+        fprintf(stderr, "[MERT] FATAL: unsupported config: %d layers (at most %d), %d Hz (needs %d)\n", c->n_layers,
+                MERT_MAX_LAYERS, sample_rate, MERT_SAMPLE_RATE);
         exit(1);
     }
 }

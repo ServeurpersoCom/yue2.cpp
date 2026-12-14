@@ -198,13 +198,19 @@ static bool not_measures(const std::vector<NotBeat> & beats, std::vector<NotMeas
         std::vector<int> dens, nums;
         for (int i = sp.start; i < sp.end; i++) {
             if (beats[i].beat_id != beats[sp.start].beat_id + (i - sp.start)) {
-                return not_fail(error, "Measure " + std::to_string(mi) + ": non-consecutive beat IDs");
+                std::string ids;
+                for (int j = sp.start; j < sp.end; j++) {
+                    ids += (j == sp.start ? "" : ", ") + std::to_string(beats[j].beat_id);
+                }
+                return not_fail(error, "Measure " + std::to_string(mi) + " (" + std::to_string(beats[sp.start].time) +
+                                           " s): non-consecutive beat IDs [" + ids + "]");
             }
             dens.push_back(beats[i].den);
             nums.push_back(beats[i].num);
         }
         if (!sp.pickup && beats[sp.start].beat_id != 1) {
-            return not_fail(error, "Measure " + std::to_string(mi) + ": full measure does not start at beat ID 1");
+            return not_fail(error, "Measure " + std::to_string(mi) + " (" + std::to_string(beats[sp.start].time) +
+                                       " s): full measure does not start at beat ID 1");
         }
         int  den          = not_mode_first(dens);
         int  declared     = not_mode_first(nums);
@@ -278,7 +284,8 @@ static bool not_fill(const std::vector<NotInterval> & rows,
         int start_t = not_clampi(not_quantize(r.start, times), 0, n - 1);
         int end_t   = not_clampi(not_quantize(r.end, times), 0, n - 1);
         if (end_t <= start_t) {
-            return not_fail(error, "Interval (" + r.label + ") is shorter than the ABC subbeat grid");
+            return not_fail(error, "Interval " + std::to_string(r.start) + "-" + std::to_string(r.end) + " (" +
+                                       r.label + ") is shorter than the ABC subbeat grid");
         }
         for (int t = start_t; t < end_t; t++) {
             (*out)[(size_t) t] = r.label;
@@ -290,10 +297,12 @@ static bool not_fill(const std::vector<NotInterval> & rows,
     return true;
 }
 
-// Notes of one voice on the grid: onset marked, sustain filled, no overlap
+// Notes of one voice on the grid: onset marked, sustain filled, no overlap;
+// a note the end of the song cuts below one subbeat is dropped
 static bool not_voice(const std::vector<std::array<double, 2>> & spans,
                       const std::vector<int> &                   pitches,
                       const std::vector<double> &                times,
+                      double                                     song_end,
                       std::vector<int> *                         out,
                       const char *                               voice_id,
                       std::string *                              error) {
@@ -302,13 +311,18 @@ static bool not_voice(const std::vector<std::array<double, 2>> & spans,
     for (size_t i = 0; i < spans.size(); i++) {
         int start_t = not_clampi(not_quantize(spans[i][0], times), 0, n - 1);
         int end_t   = not_clampi(not_quantize(spans[i][1], times), 0, n - 1);
+        if (end_t <= start_t && spans[i][1] >= song_end) {
+            continue;
+        }
         if (end_t <= start_t) {
-            return not_fail(error,
-                            std::string(voice_id) + ": MIDI note cannot be represented on the decoded subbeat grid");
+            return not_fail(error, std::string(voice_id) + ": MIDI note pitch=" + std::to_string(pitches[i]) + " at " +
+                                       std::to_string(spans[i][0]) + "-" + std::to_string(spans[i][1]) +
+                                       " cannot be represented on the decoded subbeat grid");
         }
         for (int t = start_t; t < end_t; t++) {
             if ((*out)[(size_t) t] != 0) {
-                return not_fail(error, std::string(voice_id) + ": overlapping quantized melody notes");
+                return not_fail(error, std::string(voice_id) + ": overlapping quantized melody notes at subbeats " +
+                                           std::to_string(start_t) + ":" + std::to_string(end_t));
             }
         }
         int sustain = pitches[i] * 2 + 2;
@@ -447,7 +461,7 @@ static bool not_unit_denominator(const NotScore & s, int * unit, std::string * e
         lcm = std::lcm(lcm, m.abc_denominator * NOT_SUBBEAT_DIV);
     }
     if (lcm > 1024) {
-        return not_fail(error, "Required ABC unit length is unreasonably small");
+        return not_fail(error, "Required ABC unit length 1/" + std::to_string(lcm) + " is unreasonably small");
     }
     *unit = lcm;
     return true;
@@ -522,7 +536,8 @@ static bool not_render_measure(const NotScore &   s,
     not_key_accidentals(current_key, key_acc);
     int padding = m.abc_numerator * unit / m.abc_denominator - m.numerator * unit / m.denominator;
     if (padding < 0) {
-        return not_fail(error, "Measure: notated meter is shorter than its decoded span");
+        return not_fail(error, "Measure " + std::to_string(&m - s.measures.data()) +
+                                   ": notated meter is shorter than its decoded span");
     }
     int leading  = m.pad_before ? padding : 0;
     int trailing = m.pad_before ? 0 : padding;
@@ -580,7 +595,8 @@ static bool not_render_measure(const NotScore &   s,
             trailing = 0;
         }
         if (duration <= 0) {
-            return not_fail(error, "Non-positive ABC duration");
+            return not_fail(
+                error, "Non-positive ABC duration at subbeats " + std::to_string(t) + ":" + std::to_string(next_t));
         }
         bool tie_out = value > 0 && next_t < (int) voice.size() && not_continues(value, voice[(size_t) next_t]);
         not_render_duration(*out, prefix, note, duration, tie_out);
@@ -761,11 +777,15 @@ static bool notation_abc(const std::vector<NotEvent> & events,
         if (e.eighth >= 0 && meter_num > 0) {
             int steps = e.eighth * meter_den;
             if (steps % 8 != 0) {
-                return not_fail(error, "Eighth position is off the beat grid");
+                return not_fail(error, "Eighth position " + std::to_string(e.eighth) + " at " + std::to_string(e.time) +
+                                           " s is off the beat grid of " + std::to_string(meter_num) + "/" +
+                                           std::to_string(meter_den));
             }
             int position = steps / 8;
             if (position < 0 || position >= meter_num) {
-                return not_fail(error, "Eighth position is outside the meter");
+                return not_fail(error, "Eighth position " + std::to_string(e.eighth) + " at " + std::to_string(e.time) +
+                                           " s is outside the meter " + std::to_string(meter_num) + "/" +
+                                           std::to_string(meter_den));
             }
             beats.push_back({ e.time, position + 1, meter_num, meter_den });
         }
@@ -775,7 +795,7 @@ static bool notation_abc(const std::vector<NotEvent> & events,
     }
     for (size_t i = 1; i < beats.size(); i++) {
         if (beats[i].time <= beats[i - 1].time) {
-            return not_fail(error, "beat times must be strictly increasing");
+            return not_fail(error, "Beat times must be strictly increasing at " + std::to_string(beats[i].time) + " s");
         }
     }
 
@@ -872,7 +892,8 @@ static bool notation_abc(const std::vector<NotEvent> & events,
                 }
             }
         }
-        if (!not_voice(spans, pitches, s.subbeat_times, &s.voice[track], track == 0 ? "Vocal" : "Ins", error)) {
+        if (!not_voice(spans, pitches, s.subbeat_times, not_midi_round(duration), &s.voice[track],
+                       track == 0 ? "Vocal" : "Ins", error)) {
             return false;
         }
     }
