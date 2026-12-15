@@ -85,7 +85,9 @@ int main(int argc, char ** argv) {
     }
     prefix.push_back(m.tok.out);
     std::vector<int> tokens;
-    if (!ss2_generate(&m, &dec, prefix, (double) got / MERT_SAMPLE_RATE, &tokens, &dbg)) {
+    double           covered = -1.0;
+    bool             full    = false;
+    if (!ss2_generate(&m, &dec, prefix, (double) got / MERT_SAMPLE_RATE, &tokens, &covered, &full, &dbg)) {
         return 1;
     }
     std::string path = std::string(argv[3]) + "/tokens.txt";

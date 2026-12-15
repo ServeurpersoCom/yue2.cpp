@@ -31,6 +31,7 @@
 #include <vector>
 
 #define SS2_MAX_DEC     6
+#define SS2_FULL_MARGIN 16  // tokens short of the budget at which a stream fills its context
 #define SS2_GRAPH_NODES 16384
 
 struct SS2Config {
@@ -752,12 +753,17 @@ static bool ss2_grammar_update(const SS2Tokenizer & t, SS2Grammar & g, int token
 // and the re-encoded events of the overlap on a later window) is fed, the
 // grammar advanced through its events, then every step draws the best
 // allowed token until the stream ends, a timestamp reaches stop_time, or
-// the budget runs out. The sequence always ends with eos.
+// the budget runs out. The sequence always ends with eos. covered: the
+// local time of the last timestamp when the stream ends before stop_time,
+// -1 when it reaches it. full: the stream fills its context, which the model
+// ends with eos a few tokens short of the budget.
 static bool ss2_generate(SheetSage2 *             m,
                          SS2Decoder *             d,
                          const std::vector<int> & prefix,
                          double                   stop_time,
                          std::vector<int> *       tokens,
+                         double *                 covered,
+                         bool *                   full,
                          const DebugDumper *      dbg) {
     const SS2Config &    c = m->cfg;
     const SS2Tokenizer & t = m->tok;
@@ -778,7 +784,8 @@ static bool ss2_generate(SheetSage2 *             m,
     for (size_t i = out_index + 1; i < prefix.size(); i++) {
         ss2_grammar_update(t, g, prefix[i]);
     }
-    int token = prefix.back();
+    int  token   = prefix.back();
+    bool stopped = false;
     for (int step = 0; (int) tokens->size() < c.max_out; step++) {
         if (!ss2_decode_step(m, d, token, logits.data())) {
             return false;
@@ -805,6 +812,7 @@ static bool ss2_generate(SheetSage2 *             m,
         if (stop_time >= 0 && ss2_kind(t, token) == SS2_KIND_TIME &&
             (double) (token - t.time0) / c.time_hz >= stop_time) {
             tokens->push_back(t.eos);
+            stopped = true;
             break;
         }
         if ((step % 100) == 0) {
@@ -813,6 +821,14 @@ static bool ss2_generate(SheetSage2 *             m,
     }
     if (tokens->back() != t.eos) {
         tokens->push_back(t.eos);
+    }
+    *full    = (int) tokens->size() + SS2_FULL_MARGIN >= c.max_out;
+    *covered = stopped ? -1.0 : 0.0;
+    for (size_t i = tokens->size(); !stopped && i-- > 0;) {
+        if (ss2_kind(t, (*tokens)[i]) == SS2_KIND_TIME) {
+            *covered = (double) ((*tokens)[i] - t.time0) / c.time_hz;
+            break;
+        }
     }
     fprintf(stderr, "[SheetSage] Decoded: %zu tokens, %.1f s (%.1f ms/token)\n", tokens->size(), timer.ms() / 1000.0,
             timer.ms() / (double) tokens->size());
@@ -1080,7 +1096,14 @@ static std::vector<int> ss2_overlap_prefix(const SS2Tokenizer &          t,
 // Transcribe a whole song: 24 kHz mono samples -> ABC. Windows of the model
 // length with the overlap and lookahead of the reference, each window
 // prefixed with the events of the overlap, the accepted events stitched in
-// time order, then the notation. melody_only drops the chords.
+// time order, then the notation. melody_only drops the chords. A window
+// accepts its events up to where it ends: the end of the song for the last
+// one, its lookahead otherwise. A window that runs out of room accepts them
+// up to its last timestamp and is not the last one: a window before the last
+// that ends before its lookahead, or a last one that fills its context. The
+// next window starts the overlap minus the lookahead before that point, the
+// end of a song padded with silence, so a song of any length and any density
+// goes through windows of the same prefix.
 static bool ss2_transcribe(SheetSage2 *        m,
                            const float *       audio,
                            int                 n_samples,
@@ -1151,10 +1174,22 @@ static bool ss2_transcribe(SheetSage2 *        m,
             }
         }
         std::vector<int> tokens;
-        bool             ok = ss2_generate(m, &dec, prefix, stop_time, &tokens, dbg);
+        double           covered = -1.0;
+        bool             full    = false;
+        bool             ok      = ss2_generate(m, &dec, prefix, stop_time, &tokens, &covered, &full, dbg);
         ss2_decoder_free(&dec);
         if (!ok) {
             return false;
+        }
+        if (covered >= 0 && (!last || full)) {
+            last       = false;
+            accept_end = std::min(accept_end, start + covered);
+            fprintf(stderr, "[SheetSage] Window %d: out of room at %.1f s, accepting to %.1f s\n", index,
+                    start + covered, accept_end);
+            if (accept_end <= accepted + 1e-6) {
+                return not_fail(error, "Window " + std::to_string(index) + " runs out of room before " +
+                                           std::to_string(accepted) + " s");
+            }
         }
         if (dbg->enabled) {
             std::vector<float> ids = debug_ids(tokens);
@@ -1174,7 +1209,7 @@ static bool ss2_transcribe(SheetSage2 *        m,
             break;
         }
         accepted = accept_end;
-        start    = std::min(start + (length - overlap), duration - length);
+        start    = accepted - (overlap - lookahead);
     }
     bool ok = notation_abc(stitched, duration, m->tok.tables, melody_only, abc, error);
     fprintf(stderr, "[SheetSage] Transcribed: %.1f s of audio, %zu events, %.1f s%s\n", duration, stitched.size(),

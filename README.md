@@ -76,7 +76,7 @@ of [Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4](https://huggingfa
 for the audio tokenizer, into `checkpoints/`.
 
 ```bash
-pip install hf gguf numpy
+pip install hf gguf numpy pretty_midi mir_eval
 ./checkpoints.sh  # downloads both repositories
 ./convert.py      # native GGUF, byte-exact dtypes from the source, skips existing
 ./quantize.sh     # every quant from the natives, idempotent
