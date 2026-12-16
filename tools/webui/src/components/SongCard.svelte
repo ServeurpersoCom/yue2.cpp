@@ -229,9 +229,9 @@
 			onSelect: downloadLatents,
 			disabled: !song.latents
 		},
+		{ icon: AudioWaveform, label: 'Tokenize audio', onSelect: tokenize },
 		{ icon: Music, label: 'Transcribe score', onSelect: () => transcribe(false) },
 		{ icon: Music, label: 'Transcribe melody', onSelect: () => transcribe(true) },
-		{ icon: AudioWaveform, label: 'Tokenize audio', onSelect: tokenize },
 		{ icon: Trash2, label: 'Delete this track', onSelect: () => (confirmDeleteOpen = true) },
 		{
 			icon: TriangleAlert,
