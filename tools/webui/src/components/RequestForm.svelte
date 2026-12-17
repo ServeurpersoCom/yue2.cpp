@@ -272,16 +272,15 @@
 			req.seed =
 				userSeed != null && userSeed >= 0 ? userSeed : Math.floor(Math.random() * 0x100000000);
 
-			// A source card opens the song with its section: its codes ride in
-			// source_tokens, kept on the card by its generation or by
-			// Tokenize audio
+			// A source card opens the song with its section: the semantic codes
+			// of the form ride in source_tokens
 			const src = app.srcSongId != null ? app.songs.find((s) => s.id === app.srcSongId) : null;
-			if (src && !src.request.semantic_tokens) {
-				toast('Tokenize audio on the source card first');
+			if (src && !req.semantic_tokens) {
+				toast('Semantic codes empty: Edit prompt or Tokenize audio on the Src audio card');
 				return;
 			}
 			if (src) {
-				req.source_tokens = src.request.semantic_tokens;
+				req.source_tokens = req.semantic_tokens;
 				req.semantic_tokens = undefined;
 			}
 			const jobId = await synthSubmit(req, app.format);

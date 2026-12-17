@@ -252,8 +252,8 @@ static float * read_latent(const char * path, int * T_latent) {
 static void print_usage(const char * prog) {
     fprintf(stderr, "yue2.cpp %s\n\n", YUE2_VERSION);
     fprintf(stderr,
-            "Usage: %s --vae <gguf> --encode -i <audio> -o <latent> [options]\n"
-            "       %s --vae <gguf> --decode -i <latent> -o <audio> [options]\n"
+            "Usage: %s --vae <gguf> --encode -i <audio> [-o <latent>] [options]\n"
+            "       %s --vae <gguf> --decode -i <latent> [-o <audio>] [options]\n"
             "\n"
             "Required:\n"
             "  --vae <gguf>            VAE GGUF\n"

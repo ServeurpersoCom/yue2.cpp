@@ -51,6 +51,10 @@ export interface Yue2Props {
 	sample_rate: number;
 	frame_rate: number;
 	context: number;
+	// whether the server was given a transcriber, which serves /transcribe
+	transcriber: boolean;
+	// whether the server was given an audio tokenizer, which serves /tokenize
+	tokenizer: boolean;
 	// the adapter directory, each entry with the halves it changes
 	adapters: { name: string; ar: boolean; nar: boolean }[];
 	defaults: Yue2Request;

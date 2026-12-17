@@ -484,6 +484,8 @@ static void handle_props(const httplib::Request &, httplib::Response & res) {
     yyjson_mut_obj_add_int(doc, root, "sample_rate", YUE2_SAMPLE_RATE);
     yyjson_mut_obj_add_int(doc, root, "frame_rate", YUE2_FRAME_RATE);
     yyjson_mut_obj_add_int(doc, root, "context", YUE2_CONTEXT);
+    yyjson_mut_obj_add_bool(doc, root, "transcriber", !g_transcriber_path.empty());
+    yyjson_mut_obj_add_bool(doc, root, "tokenizer", !g_tokenizer_path.empty());
 
     // The adapter directory, each entry with the halves it changes
     yyjson_mut_val * adapters = yyjson_mut_arr(doc);

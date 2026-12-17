@@ -110,8 +110,9 @@
 			await pollJob(jobId);
 			song.latents = await jobResultBlob(jobId);
 			await putSong($state.snapshot(song));
-		} catch (e: unknown) {
-			toast(e instanceof Error ? e.message : String(e));
+			toast('Latents computed: ' + song.name, 4000, true);
+		} catch (e) {
+			toast('Encoding failed: ' + (e instanceof Error ? e.message : String(e)));
 		}
 	}
 
@@ -198,19 +199,17 @@
 		}
 	}
 
-	// tokenize audio: the semantic codes of the recording kept on the card,
-	// the card then ready to open a continuation, and put in the form, so
-	// Generate renders the song again through the NAR half. The style, the
-	// lyrics and the mode stay yours.
+	// tokenize audio: the semantic codes of the recording land in the form,
+	// replacing what is there, so Generate renders the song again through
+	// the NAR half. A card keeps the codes of its own generation in its
+	// request; the style, the lyrics and the mode stay yours.
 	async function tokenize() {
 		try {
 			const jobId = await tokenizeSubmit(song.audio);
 			await pollJob(jobId);
 			const result = await jobResultTokenize(jobId);
-			song.request = { ...song.request, semantic_tokens: result.codes };
-			if (song.id != null) await putSong($state.snapshot(song));
 			app.request.semantic_tokens = result.codes;
-			toast('Tokenized: ' + song.name, 4000, true);
+			toast('Tokenized into the semantic codes: ' + song.name, 4000, true);
 		} catch (e) {
 			toast('Tokenization failed: ' + (e instanceof Error ? e.message : String(e)));
 		}
@@ -229,9 +228,24 @@
 			onSelect: downloadLatents,
 			disabled: !song.latents
 		},
-		{ icon: AudioWaveform, label: 'Tokenize audio', onSelect: tokenize },
-		{ icon: Music, label: 'Transcribe score', onSelect: () => transcribe(false) },
-		{ icon: Music, label: 'Transcribe melody', onSelect: () => transcribe(true) },
+		{
+			icon: AudioWaveform,
+			label: 'Tokenize audio',
+			onSelect: tokenize,
+			disabled: !app.props?.tokenizer
+		},
+		{
+			icon: Music,
+			label: 'Transcribe score',
+			onSelect: () => transcribe(false),
+			disabled: !app.props?.transcriber
+		},
+		{
+			icon: Music,
+			label: 'Transcribe melody',
+			onSelect: () => transcribe(true),
+			disabled: !app.props?.transcriber
+		},
 		{ icon: Trash2, label: 'Delete this track', onSelect: () => (confirmDeleteOpen = true) },
 		{
 			icon: TriangleAlert,
@@ -284,7 +298,7 @@
 					class="ref-check"
 					checked={isSrc}
 					onchange={toggleSrc}
-					title="Source of a continuation"
+					title="Source of a continuation: the range of its waveform opens the next song, with the semantic codes of the form"
 				/> Src audio</label
 			>
 		</div>
