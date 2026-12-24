@@ -27,6 +27,8 @@
 #include "vae-enc.h"
 #include "vae.h"
 
+#include <climits>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
@@ -81,7 +83,8 @@ struct Yue2Song {
 };
 
 // Parses the CSV interchange of a semantic stream
-static bool pipeline_parse_tokens(const std::string & csv, std::vector<int> * out) {
+// Of at most max_frames values, the context a stream is replayed or continued in
+static bool pipeline_parse_tokens(const std::string & csv, std::vector<int> * out, size_t max_frames = SIZE_MAX) {
     out->clear();
     const char * p = csv.c_str();
     while (*p) {
@@ -95,6 +98,10 @@ static bool pipeline_parse_tokens(const std::string & csv, std::vector<int> * ou
         long   value = strtol(p, &end, 10);
         if (end == p || value < 0 || value >= YUE2_CODEC_SIZE) {
             fprintf(stderr, "[Pipeline] FATAL: semantic token outside [0, %d)\n", YUE2_CODEC_SIZE);
+            return false;
+        }
+        if (out->size() >= max_frames) {  // after the value's check: a bad value there is named as one
+            fprintf(stderr, "[Pipeline] FATAL: semantic stream longer than %zu frames\n", max_frames);
             return false;
         }
         out->push_back((int) value);
@@ -226,7 +233,13 @@ static bool pipeline_decode(Yue2Pipeline *       p,
                             int *                T_audio,
                             bool (*cancelled)(void *),
                             void * cancel_data) {
-    int max_T_audio = T_lat * YUE2_HOP;
+    // The samples counted in int64_t, and refused past an int, which the decoder counts them in
+    int64_t samples = (int64_t) T_lat * YUE2_HOP;
+    if (T_lat < 1 || samples > INT_MAX) {
+        fprintf(stderr, "[Pipeline] FATAL: %d frames, outside what the decoder counts\n", T_lat);
+        return false;
+    }
+    int max_T_audio = (int) samples;
     audio->assign((size_t) 2 * max_T_audio, 0.0f);
     *T_audio = vae_ggml_decode_tiled(vae, latents, T_lat, audio->data(), max_T_audio, p->params.vae_core,
                                      p->params.vae_halo, cancelled, cancel_data);
@@ -364,7 +377,7 @@ static bool pipeline_continue_codes(Yue2Pipeline *           p,
                                     bool (*cancelled)(void *),
                                     void * cancel_data) {
     std::vector<int> values;
-    if (!pipeline_parse_tokens(r.source_tokens, &values)) {
+    if (!pipeline_parse_tokens(r.source_tokens, &values, (size_t) p->kv.cfg.max_seq_len)) {
         return false;
     }
     const int T_src = (int) values.size();
@@ -522,7 +535,7 @@ static bool pipeline_generate(Yue2Pipeline *          p,
     std::vector<Yue2Generation> codes(B);
     if (replay) {
         std::vector<int> values;
-        if (!pipeline_parse_tokens(r.semantic_tokens, &values)) {
+        if (!pipeline_parse_tokens(r.semantic_tokens, &values, (size_t) p->kv.cfg.max_seq_len)) {
             return false;
         }
         codes[0].tokens.reserve(values.size());

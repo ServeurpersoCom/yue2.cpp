@@ -16,6 +16,7 @@
 #include "timer.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -465,6 +466,22 @@ static int vae_ggml_decode(VAEGGML * m, const float * latent, int T_latent, floa
     return T_out;
 }
 
+// Where a tile's core goes in the output, from where in the tile, in samples counted in int64_t: frames
+// times 1920 pass an int for a long enough song. False for a core that is empty or goes past the end.
+struct VAETileSpan {
+    int64_t out_start;  // first sample of the core in each output channel
+    int64_t crop;       // samples of the left halo, skipped in the tile
+    int64_t core_len;   // samples of the core
+};
+
+static bool vae_tile_span(int64_t start, int64_t end, int64_t left, int64_t total, VAETileSpan * s) {
+    int64_t out_end = end * 1920 > total ? total : end * 1920;
+    s->out_start    = start * 1920;
+    s->crop         = (start - left) * 1920;
+    s->core_len     = out_end - s->out_start;
+    return s->core_len > 0 && s->out_start + s->core_len <= total;
+}
+
 // Tiled decode: exact halo crop for bounded VRAM usage.
 // Each tile decodes [start - halo, end + halo) and keeps only its core samples,
 // so every output sample carries the full receptive field of the untiled
@@ -479,9 +496,10 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
                                  int           halo_frames = 16,
                                  bool (*cancel)(void *)    = nullptr,
                                  void * cancel_data        = nullptr) {
-    int total = T_latent * 1920 - 64;
-    if (total > max_T_audio) {
-        fprintf(stderr, "[VAE] T_audio %d exceeds max %d\n", total, max_T_audio);
+    // Counted in int64_t, so a long latent can't wrap it under max_T_audio
+    int64_t total = (int64_t) T_latent * 1920 - 64;
+    if (T_latent < 1 || total > max_T_audio) {
+        fprintf(stderr, "[VAE] T_audio %lld exceeds max %d\n", (long long) total, max_T_audio);
         return -1;
     }
 
@@ -512,28 +530,26 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
         }
 
         // The left halo scales exactly by 1920, the missing 64 samples are a tail
-        int out_start = start * 1920;
-        int out_end   = (end * 1920 > total) ? total : end * 1920;
-        int crop      = (start - left) * 1920;
-        int core_len  = out_end - out_start;
-        if (crop + core_len > tile_T) {
+        VAETileSpan span;
+        if (!vae_tile_span(start, end, left, total, &span) || span.crop + span.core_len > tile_T) {
             fprintf(stderr, "[VAE] FATAL: tile %d does not cover its core\n", i);
             return -1;
         }
 
         // Layout: [ch0: tile_T floats, ch1: tile_T floats]
-        ggml_backend_tensor_get(m->graph_output, audio_out + out_start, crop * sizeof(float), core_len * sizeof(float));
-        ggml_backend_tensor_get(m->graph_output, audio_out + max_T_audio + out_start, (tile_T + crop) * sizeof(float),
-                                core_len * sizeof(float));
+        ggml_backend_tensor_get(m->graph_output, audio_out + span.out_start, (size_t) span.crop * sizeof(float),
+                                (size_t) span.core_len * sizeof(float));
+        ggml_backend_tensor_get(m->graph_output, audio_out + max_T_audio + span.out_start,
+                                (size_t) (tile_T + span.crop) * sizeof(float), (size_t) span.core_len * sizeof(float));
     }
 
     // Compact ch1 from offset max_T_audio to offset total
-    memmove(audio_out + total, audio_out + max_T_audio, total * sizeof(float));
+    memmove(audio_out + total, audio_out + max_T_audio, (size_t) total * sizeof(float));
 
-    fprintf(stderr, "[VAE] Tiled decode done: %d tiles -> T_audio=%d (%.2fs @ 48kHz), %.0f ms\n", num_tiles, total,
-            (float) total / 48000.0f, decode_timer.ms());
+    fprintf(stderr, "[VAE] Tiled decode done: %d tiles -> T_audio=%lld (%.2fs @ 48kHz), %.0f ms\n", num_tiles,
+            (long long) total, (float) total / 48000.0f, decode_timer.ms());
 
-    return total;
+    return (int) total;
 }
 
 // Free

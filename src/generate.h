@@ -94,7 +94,7 @@ static bool yue2_generate(Qwen3LM *                             lm,
     // Every set holds its prefix, the budget and the end token
     for (int i = 0; i < B; i++) {
         size_t longest = guided && negatives[i].size() > prefixes[i].size() ? negatives[i].size() : prefixes[i].size();
-        if ((int) longest + s.max_tokens + 1 > context) {
+        if ((int64_t) longest + s.max_tokens + 1 > context) {
             yue2_fail(error, "[AR]", "prefix %zu + budget %d + end exceeds context %d", longest, s.max_tokens, context);
             return false;
         }
